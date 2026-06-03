@@ -2,7 +2,8 @@ import { Star } from "lucide-react";
 import { Logo } from "./Logo";
 
 const REPO_URL =
-  process.env.NEXT_PUBLIC_REPO_URL ?? "https://github.com";
+  process.env.NEXT_PUBLIC_REPO_URL ??
+  "https://github.com/jxnhoongz/hackonvibe-hackathon";
 
 export function SiteHeader() {
   return (
