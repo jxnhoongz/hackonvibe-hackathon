@@ -1,36 +1,41 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# PitchKit
 
-## Getting Started
+**You built it. PitchKit pitches it.**
 
-First, run the development server:
+Paste a paragraph about your product → get a complete launch kit: one-liner,
+problem/solution, target persona, AI features, pricing tiers, landing hero copy,
+a Product Hunt tagline, a 60-second demo script, and a go-to-market plan.
+
+Built for [HackOnVibe](https://dorahacks.io/hackathon/hackonvibe/detail).
+
+## Quick start
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+cp .env.local.example .env.local   # then paste your free Gemini key
+npm run dev                         # http://localhost:3000
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Get a free Gemini API key at https://aistudio.google.com/apikey (no card required).
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## How it works
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+```
+app/page.tsx          → single-page UI (input → Generate → kit cards)
+app/api/generate      → POST route: validates input, rate-limits, calls the LLM
+lib/llm.ts            → provider-agnostic client (Gemini today; swap via LLM_PROVIDER)
+lib/kit-schema.ts     → Zod contract shared by prompt, API, and UI
+lib/to-markdown.ts    → serialize a kit to Markdown for "Copy all" / export
+```
 
-## Learn More
+The LLM output is validated against `KitSchema` at the API boundary, with one
+retry if a free-tier model returns malformed JSON.
 
-To learn more about Next.js, take a look at the following resources:
+## Swapping the LLM provider
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+All model access goes through `generateKit` in `lib/llm.ts`. Add a branch in
+`callProvider` (e.g. Anthropic) and set `LLM_PROVIDER` — nothing else changes.
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+## Stack
 
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Next.js 16 (App Router) · TypeScript · Tailwind v4 · Zod · Gemini free tier ·
+no database, no auth. Deploys to Vercel free tier.
