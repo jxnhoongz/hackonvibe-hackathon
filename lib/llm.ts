@@ -7,7 +7,16 @@ import { Kit, KitSchema, KIT_JSON_SPEC } from "./kit-schema";
  */
 
 const PROVIDER = process.env.LLM_PROVIDER ?? "gemini";
-const GEMINI_MODEL = process.env.GEMINI_MODEL ?? "gemini-2.5-flash";
+
+// Primary model, then a lighter fallback used if the primary is rate-limited.
+// Override the primary with GEMINI_MODEL; the fallback keeps the demo alive
+// when the free-tier quota on the primary is exhausted.
+const GEMINI_MODELS = [
+  process.env.GEMINI_MODEL ?? "gemini-2.5-flash",
+  "gemini-2.5-flash-lite",
+];
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export class LlmError extends Error {
   constructor(
@@ -46,13 +55,13 @@ function extractJson(raw: string): string {
   return body.slice(start, end + 1);
 }
 
-async function callGemini(prompt: string): Promise<string> {
+async function callGemini(prompt: string, model: string): Promise<string> {
   const apiKey = process.env.GEMINI_API_KEY ?? process.env.GOOGLE_API_KEY;
   if (!apiKey) {
     throw new LlmError("Server missing GEMINI_API_KEY", 500);
   }
 
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent?key=${apiKey}`;
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
   const res = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -72,7 +81,9 @@ async function callGemini(prompt: string): Promise<string> {
 
   if (!res.ok) {
     const detail = await res.text().catch(() => "");
-    throw new LlmError(`Gemini request failed (${res.status}) ${detail.slice(0, 200)}`, 502);
+    // Surface rate limits distinctly so the caller can back off / fall back.
+    const status = res.status === 429 ? 429 : 502;
+    throw new LlmError(`Gemini request failed (${res.status}) ${detail.slice(0, 200)}`, status);
   }
 
   const data = await res.json();
@@ -83,34 +94,54 @@ async function callGemini(prompt: string): Promise<string> {
   return text;
 }
 
-async function callProvider(prompt: string): Promise<string> {
+async function callProvider(prompt: string, model: string): Promise<string> {
   switch (PROVIDER) {
     case "gemini":
-      return callGemini(prompt);
+      return callGemini(prompt, model);
     default:
       throw new LlmError(`Unknown LLM_PROVIDER: ${PROVIDER}`, 500);
   }
 }
 
+/** One attempt: call the model, extract JSON, validate against the schema. */
+async function attemptKit(prompt: string, model: string): Promise<Kit> {
+  const raw = await callProvider(prompt, model);
+  const parsed = JSON.parse(extractJson(raw));
+  return KitSchema.parse(parsed);
+}
+
 /**
- * Generate a validated launch kit. Retries once if the model returns malformed
- * JSON, since free-tier models occasionally drift from the schema.
+ * Generate a validated launch kit, robust to two real failure modes:
+ *  - malformed/drifted JSON from the model → one retry per model
+ *  - free-tier rate limits (429) → short backoff, then fall back to a lighter
+ *    model so a busy demo stays alive instead of hard-failing.
+ * Config errors (missing key) fail fast.
  */
 export async function generateKit(productInput: string): Promise<Kit> {
   const prompt = buildPrompt(productInput);
-
   let lastError: unknown;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const raw = await callProvider(prompt);
-      const parsed = JSON.parse(extractJson(raw));
-      return KitSchema.parse(parsed);
-    } catch (err) {
-      lastError = err;
-      if (err instanceof LlmError && err.status === 500) throw err; // config error — don't retry
+
+  for (const model of GEMINI_MODELS) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        return await attemptKit(prompt, model);
+      } catch (err) {
+        lastError = err;
+        if (err instanceof LlmError) {
+          if (err.status === 500) throw err; // config error — don't retry
+          if (err.status === 429) {
+            await sleep(1200); // brief backoff, then retry/fall back
+            continue;
+          }
+        }
+        // JSON/schema drift — retry the same model once more.
+      }
     }
   }
 
+  if (lastError instanceof LlmError && lastError.status === 429) {
+    throw new LlmError("PitchKit is busy right now — please try again in a moment.", 429);
+  }
   if (lastError instanceof LlmError) throw lastError;
   throw new LlmError("Model output did not match the expected kit format", 502);
 }
